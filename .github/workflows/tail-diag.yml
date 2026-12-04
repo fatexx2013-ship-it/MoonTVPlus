@@ -6,35 +6,37 @@ on:
 jobs:
   diag:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 6
     steps:
-      - name: Enable observability and capture errors
+      - name: Analyze deployed script parts
         env:
           T: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           A: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          api() { curl -s -H "Authorization: Bearer $T" -H "content-type: application/json" "https://api.cloudflare.com/client/v4$@"; }
-          echo "===== ENABLE OBSERVABILITY ====="
-          curl -s -X PUT -H "Authorization: Bearer $T" -H "content-type: application/json" \
-            -d '{"observability":{"enabled":true,"head_sampling_rate":1,"logs":{"enabled":true,"head_sampling_rate":1,"persist":true,"invocation_logs":true}}}' \
-            "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/moontv-plus/settings"
-          echo
-          echo "===== SCRIPT SIZE DETAIL ====="
-          curl -s -H "Authorization: Bearer $T" "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/moontv-plus" -o script.bin
-          echo "raw: $(wc -c < script.bin)"
-          echo "gzip: $(gzip -9 -c script.bin | wc -c)"
-          echo "===== TRIGGER REQUESTS ====="
-          for p in / /login /api/server-config /_next/static/chunks/493ff4cd-e7dc213d64d88bf3.js; do
-            printf "%-60s %s\n" "$p" "$(curl -s -o /dev/null -w '%{http_code}' https://moontv-plus.fatexx2013.workers.dev$p)"
-          done
-          echo "waiting for log ingestion..."
-          sleep 90
-          echo "===== QUERY LOGS ====="
-          curl -s -X POST -H "Authorization: Bearer $T" -H "content-type: application/json" \
-            -d '{"query":"SELECT * FROM worker_logs ORDER BY timestamp DESC LIMIT 20"}' \
-            "https://api.cloudflare.com/client/v4/accounts/$A/workers/observability/query"
-          echo
-          echo "===== QUERY INVOCATION LOGS ====="
-          curl -s -X POST -H "Authorization: Bearer $T" -H "content-type: application/json" \
-            -d '{"query":"SELECT * FROM worker_invocation_logs ORDER BY timestamp DESC LIMIT 20"}' \
-            "https://api.cloudflare.com/client/v4/accounts/$A/workers/observability/query"
+          curl -s -H "Authorization: Bearer $T" \
+            "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/moontv-plus" -o script.bin
+          echo "total: $(wc -c < script.bin)"
+          python3 - <<'PY'
+          import re
+          data = open('script.bin','rb').read()
+          # find multipart boundaries
+          m = re.search(rb'boundary=([0-9a-f]+)', data[:2000])
+          b = m.group(1) if m else b''
+          print("boundary:", b.decode())
+          parts = data.split(b'--'+b)
+          for p in parts:
+              if len(p) < 50: continue
+              head = p[:400].split(b'\r\n\r\n')[0]
+              name = re.search(rb'name="([^"]+)"', head)
+              fn = re.search(rb'filename="([^"]+)"', head)
+              body = p.split(b'\r\n\r\n',1)[1] if b'\r\n\r\n' in p else b''
+              print(f"part name={name.group(1).decode() if name else '?'} file={fn.group(1).decode() if fn else '-'} size={len(body)}")
+          # last part is usually the worker code
+          PY
+          echo "===== METADATA PART ====="
+          python3 - <<'PY'
+          data = open('script.bin','rb').read()
+          import re
+          i = data.find(b'"main_module"')
+          print(data[max(0,i-200):i+600].decode('utf-8','replace'))
+          PY
