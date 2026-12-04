@@ -4,41 +4,27 @@ on:
   workflow_dispatch:
 
 jobs:
-  tail:
+  diag:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Inspect worker
+      - name: Inspect account and script state
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          T: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          A: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          echo "===== VERSIONS ====="
-          npx --yes wrangler@latest versions list --name moontv-plus 2>&1 | tail -30
-          echo "===== SCRIPT SIZE ====="
-          curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/moontv-plus" \
-            -o script.bin -D headers.txt
-          echo "--- headers ---"
-          grep -iE "content-length|content-type" headers.txt
-          ls -l script.bin
-          echo "--- raw bytes ---"
-          wc -c < script.bin
-          echo "--- gzip size ---"
-          gzip -c script.bin | wc -c
-          echo "===== TAIL (error only, longer wait) ====="
-          npx --yes wrangler@latest tail moontv-plus --format=json > tail.log 2>&1 &
-          TAIL_PID=$!
-          sleep 25
-          for i in 1 2 3; do
-            curl -s -o /dev/null -w "req $i -> %{http_code}\n" https://moontv-plus.fatexx2013.workers.dev/
-            sleep 3
-          done
-          sleep 20
-          kill $TAIL_PID || true
-          sleep 2
-          echo "--- tail output ---"
-          cat tail.log
+          api() { curl -s -H "Authorization: Bearer $T" "https://api.cloudflare.com/client/v4$1"; }
+          echo "===== SUBDOMAIN ====="
+          api "/accounts/$A/workers/subdomain"
+          echo
+          echo "===== SCRIPT SETTINGS (bindings/compat) ====="
+          api "/accounts/$A/workers/scripts/moontv-plus/settings" | head -c 2000
+          echo
+          echo "===== DEPLOYMENTS ====="
+          api "/accounts/$A/workers/scripts/moontv-plus/deployments" | head -c 1200
+          echo
+          echo "===== WORKER ANALYTICS (last 24h) ====="
+          api "/accounts/$A/workers/analytics/aggregate?since=-1440&metrics=requests,errors,subrequests" | head -c 800
+          echo
+          echo "===== PROBE WITH DETAIL ====="
+          curl -s -D - -o /dev/null https://moontv-plus.fatexx2013.workers.dev/ | head -20
