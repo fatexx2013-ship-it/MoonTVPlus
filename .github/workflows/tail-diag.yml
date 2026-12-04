@@ -8,35 +8,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
-      - name: Analyze deployed script parts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Deploy minimal probe worker
         env:
           T: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           A: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
+          mkdir -p probe && cd probe
+          cat > worker.js <<'JS'
+          export default { async fetch(req, env) {
+            return new Response("probe-ok " + new URL(req.url).pathname, { status: 200 });
+          }};
+          JS
+          cat > wrangler.toml <<'TOML'
+          name = "probe-hello"
+          main = "worker.js"
+          compatibility_date = "2024-09-23"
+          TOML
+          npx --yes wrangler@latest deploy 2>&1 | tail -15
+          echo "===== PROBE ====="
+          sleep 5
+          curl -s -o /dev/null -w "probe -> %{http_code}\n" https://probe-hello.fatexx2013.workers.dev/
+          curl -s https://probe-hello.fatexx2013.workers.dev/ | head -c 200
+          echo
+          echo "===== MOONTV AGAIN ====="
+          curl -s -D - -o /dev/null https://moontv-plus.fatexx2013.workers.dev/ | head -3
+          echo "===== DEPLOYMENTS OF moontv-plus ====="
           curl -s -H "Authorization: Bearer $T" \
-            "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/moontv-plus" -o script.bin
-          echo "total: $(wc -c < script.bin)"
-          python3 - <<'PY'
-          import re
-          data = open('script.bin','rb').read()
-          # find multipart boundaries
-          m = re.search(rb'boundary=([0-9a-f]+)', data[:2000])
-          b = m.group(1) if m else b''
-          print("boundary:", b.decode())
-          parts = data.split(b'--'+b)
-          for p in parts:
-              if len(p) < 50: continue
-              head = p[:400].split(b'\r\n\r\n')[0]
-              name = re.search(rb'name="([^"]+)"', head)
-              fn = re.search(rb'filename="([^"]+)"', head)
-              body = p.split(b'\r\n\r\n',1)[1] if b'\r\n\r\n' in p else b''
-              print(f"part name={name.group(1).decode() if name else '?'} file={fn.group(1).decode() if fn else '-'} size={len(body)}")
-          # last part is usually the worker code
-          PY
-          echo "===== METADATA PART ====="
-          python3 - <<'PY'
-          data = open('script.bin','rb').read()
-          import re
-          i = data.find(b'"main_module"')
-          print(data[max(0,i-200):i+600].decode('utf-8','replace'))
-          PY
+            "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/moontv-plus/deployments" | head -c 1500
