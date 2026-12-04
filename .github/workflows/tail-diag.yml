@@ -8,33 +8,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Deploy minimal probe worker
+      - name: Check DO and plan limits
         env:
           T: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           A: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          mkdir -p probe && cd probe
-          cat > worker.js <<'JS'
-          export default { async fetch(req, env) {
-            return new Response("probe-ok " + new URL(req.url).pathname, { status: 200 });
-          }};
-          JS
-          cat > wrangler.toml <<'TOML'
-          name = "probe-hello"
-          main = "worker.js"
-          compatibility_date = "2024-09-23"
-          TOML
-          npx --yes wrangler@latest deploy 2>&1 | tail -15
-          echo "===== PROBE ====="
-          sleep 5
-          curl -s -o /dev/null -w "probe -> %{http_code}\n" https://probe-hello.fatexx2013.workers.dev/
-          curl -s https://probe-hello.fatexx2013.workers.dev/ | head -c 200
+          api() { curl -s -H "Authorization: Bearer $T" "https://api.cloudflare.com/client/v4$1"; }
+          echo "===== ACCOUNT ====="
+          api "/accounts/$A" | head -c 600
           echo
-          echo "===== MOONTV AGAIN ====="
-          curl -s -D - -o /dev/null https://moontv-plus.fatexx2013.workers.dev/ | head -3
-          echo "===== DEPLOYMENTS OF moontv-plus ====="
-          curl -s -H "Authorization: Bearer $T" \
-            "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/moontv-plus/deployments" | head -c 1500
+          echo "===== DURABLE OBJECTS NAMESPACE ====="
+          api "/accounts/$A/workers/durable_objects/namespaces" | head -c 1000
+          echo
+          echo "===== SCRIPT BINDINGS (DO + assets) ====="
+          api "/accounts/$A/workers/scripts/moontv-plus/settings" \
+            | python3 -c "import sys,json; d=json.load(sys.stdin)['result']; print(json.dumps(d.get('bindings'),indent=1)[:2500])"
+          echo
+          echo "===== VERSIONS ====="
+          api "/accounts/$A/workers/scripts/moontv-plus/versions" \
+            | python3 -c "
+          import sys,json
+          d=json.load(sys.stdin)['result']['items']
+          for v in d[:5]:
+              print(v['id'], v.get('created_on'), v.get('number'))
+          "
