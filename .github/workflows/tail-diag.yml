@@ -6,25 +6,35 @@ on:
 jobs:
   diag:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
-      - name: Inspect account and script state
+      - name: Enable observability and capture errors
         env:
           T: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           A: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          api() { curl -s -H "Authorization: Bearer $T" "https://api.cloudflare.com/client/v4$1"; }
-          echo "===== SUBDOMAIN ====="
-          api "/accounts/$A/workers/subdomain"
+          api() { curl -s -H "Authorization: Bearer $T" -H "content-type: application/json" "https://api.cloudflare.com/client/v4$@"; }
+          echo "===== ENABLE OBSERVABILITY ====="
+          curl -s -X PUT -H "Authorization: Bearer $T" -H "content-type: application/json" \
+            -d '{"observability":{"enabled":true,"head_sampling_rate":1,"logs":{"enabled":true,"head_sampling_rate":1,"persist":true,"invocation_logs":true}}}' \
+            "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/moontv-plus/settings"
           echo
-          echo "===== SCRIPT SETTINGS (bindings/compat) ====="
-          api "/accounts/$A/workers/scripts/moontv-plus/settings" | head -c 2000
+          echo "===== SCRIPT SIZE DETAIL ====="
+          curl -s -H "Authorization: Bearer $T" "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/moontv-plus" -o script.bin
+          echo "raw: $(wc -c < script.bin)"
+          echo "gzip: $(gzip -9 -c script.bin | wc -c)"
+          echo "===== TRIGGER REQUESTS ====="
+          for p in / /login /api/server-config /_next/static/chunks/493ff4cd-e7dc213d64d88bf3.js; do
+            printf "%-60s %s\n" "$p" "$(curl -s -o /dev/null -w '%{http_code}' https://moontv-plus.fatexx2013.workers.dev$p)"
+          done
+          echo "waiting for log ingestion..."
+          sleep 90
+          echo "===== QUERY LOGS ====="
+          curl -s -X POST -H "Authorization: Bearer $T" -H "content-type: application/json" \
+            -d '{"query":"SELECT * FROM worker_logs ORDER BY timestamp DESC LIMIT 20"}' \
+            "https://api.cloudflare.com/client/v4/accounts/$A/workers/observability/query"
           echo
-          echo "===== DEPLOYMENTS ====="
-          api "/accounts/$A/workers/scripts/moontv-plus/deployments" | head -c 1200
-          echo
-          echo "===== WORKER ANALYTICS (last 24h) ====="
-          api "/accounts/$A/workers/analytics/aggregate?since=-1440&metrics=requests,errors,subrequests" | head -c 800
-          echo
-          echo "===== PROBE WITH DETAIL ====="
-          curl -s -D - -o /dev/null https://moontv-plus.fatexx2013.workers.dev/ | head -20
+          echo "===== QUERY INVOCATION LOGS ====="
+          curl -s -X POST -H "Authorization: Bearer $T" -H "content-type: application/json" \
+            -d '{"query":"SELECT * FROM worker_invocation_logs ORDER BY timestamp DESC LIMIT 20"}' \
+            "https://api.cloudflare.com/client/v4/accounts/$A/workers/observability/query"
